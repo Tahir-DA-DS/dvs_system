@@ -1,0 +1,302 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Manage Tutors &amp; Students - DVS</title>
+    <link rel="stylesheet" href="/styles.css" />
+    <style>
+      .tabs { display:flex; gap:8px; margin:1rem 0; }
+      .tab-btn { opacity:.6; }
+      .tab-btn.active { opacity:1; }
+      .toolbar { display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin-bottom:12px; }
+      .toolbar input, .toolbar select { max-width:260px; }
+      .count { color:#8a9ab8; font-size:.85rem; margin-left:auto; }
+      .tbl { width:100%; border-collapse:collapse; }
+      .tbl th { text-align:left; padding:8px; border-bottom:1px solid #333; }
+      .tbl td { padding:8px; border-bottom:1px solid #222; vertical-align:top; }
+      .actions { display:flex; gap:6px; }
+      .badge { display:inline-block; background:rgba(26,110,181,.18); color:#7ab6e8; font-size:.75rem; padding:2px 8px; border-radius:10px; margin:2px 2px 2px 0; }
+      #msg { margin:8px 0; min-height:1.2em; }
+      .modal-bg { position:fixed; inset:0; background:rgba(0,0,0,.6); z-index:999; display:flex; align-items:center; justify-content:center; }
+      .modal-bg.hidden { display:none; }
+      .modal-box { background:#1a2540; border:1px solid #2a3a5a; border-radius:12px; padding:1.5rem; width:92%; max-width:520px; max-height:90vh; overflow-y:auto; }
+      .modal-box label { display:block; margin-top:.8rem; }
+      .modal-box input, .modal-box select { width:100%; margin-top:4px; }
+      .subj-grid { display:grid; grid-template-columns:1fr 1fr; gap:6px 12px; margin-top:6px; }
+      .subj-grid label { display:flex; align-items:center; gap:6px; margin:0; font-size:.9rem; }
+      .subj-grid input { width:auto; margin:0; }
+      .modal-actions { display:flex; gap:10px; margin-top:1.2rem; }
+    </style>
+  </head>
+  <body>
+    <script>
+      // Admin gate
+      (async function gate() {
+        const API = window.location.hostname === 'localhost' ? 'http://localhost:3000' : 'https://dvs-system.onrender.com';
+        const saved = localStorage.getItem('adminPass') || '';
+        if (!saved) { window.location.replace('/admin-login.html'); return; }
+        try {
+          const r = await fetch(`${API}/api/admin/tutors`, { headers: { 'x-admin-password': saved } });
+          if (r.status === 401) { localStorage.removeItem('adminPass'); window.location.replace('/admin-login.html'); }
+        } catch (e) {}
+      })();
+    </script>
+
+    <header>
+      <div class="container">
+        <nav>
+          <a href="/">Home</a>
+          <a href="/admin.html">Admin</a>
+          <a href="/tutor.html">Tutor Sign-Up</a>
+          <a href="/student.html">Register Student</a>
+        </nav>
+      </div>
+    </header>
+
+    <div class="container">
+      <h1>Manage Tutors &amp; Students</h1>
+
+      <div class="tabs">
+        <button class="tab-btn active" id="tabTutors" onclick="setTab('tutors')">Tutors</button>
+        <button class="tab-btn" id="tabStudents" onclick="setTab('students')">Students</button>
+      </div>
+
+      <section>
+        <div class="toolbar">
+          <input id="search" placeholder="Search by name..." oninput="render()" />
+          <select id="classFilter" onchange="render()" style="display:none"></select>
+          <span class="count" id="count"></span>
+        </div>
+        <div id="msg" class="muted"></div>
+        <div style="overflow:auto"><div id="tableWrap">Loading...</div></div>
+      </section>
+    </div>
+
+    <!-- Edit modal -->
+    <div id="modal" class="modal-bg hidden">
+      <div class="modal-box">
+        <h3 id="modalTitle">Edit</h3>
+        <div id="modalBody"></div>
+        <div id="modalMsg" style="margin-top:.6rem;font-size:.85rem;"></div>
+        <div class="modal-actions">
+          <button onclick="saveEdit()">Save Changes</button>
+          <button class="muted" onclick="closeModal()">Cancel</button>
+        </div>
+      </div>
+    </div>
+
+    <script>
+      const API_BASE = window.location.hostname === 'localhost' ? 'http://localhost:3000' : 'https://dvs-system.onrender.com';
+      const api = (p) => `${API_BASE}/api${p}`;
+      const adminHeaders = (extra = {}) => ({ ...extra, 'x-admin-password': localStorage.getItem('adminPass') || '' });
+
+      const CLASSES = ['Nursery', ...Array.from({ length: 12 }, (_, i) => `Year ${i + 1}`)];
+      // Note: both "Sciences" and "Science" listed so existing records display correctly.
+      const SUBJECTS = ['Mathematics','English','Physics','Chemistry','Biology','Economics','Government','Literature','Computer Science','Coding','Sciences','Science','Igbo','Yoruba','French'];
+
+      let tutors = [], students = [];
+      let tab = 'tutors';
+      let editing = null; // { type, id }
+
+      const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+
+      function say(text, isError = false) {
+        const m = document.getElementById('msg');
+        m.textContent = text;
+        m.style.color = isError ? '#ff6b6b' : '';
+      }
+
+      function authFail() {
+        localStorage.removeItem('adminPass');
+        window.location.replace('/admin-login.html');
+      }
+
+      async function loadAll() {
+        try {
+          const [tRes, sRes] = await Promise.all([
+            fetch(api('/admin/tutors'), { headers: adminHeaders() }),
+            fetch(api('/students'))
+          ]);
+          if (tRes.status === 401) return authFail();
+          tutors = tRes.ok ? await tRes.json() : [];
+          students = sRes.ok ? await sRes.json() : [];
+          render();
+        } catch (e) {
+          document.getElementById('tableWrap').textContent = 'Failed to load. Check your connection.';
+        }
+      }
+
+      function setTab(t) {
+        tab = t;
+        document.getElementById('tabTutors').classList.toggle('active', t === 'tutors');
+        document.getElementById('tabStudents').classList.toggle('active', t === 'students');
+        document.getElementById('search').value = '';
+        const cf = document.getElementById('classFilter');
+        cf.style.display = t === 'students' ? '' : 'none';
+        cf.value = '';
+        say('');
+        render();
+      }
+
+      function badges(arr) {
+        return (arr || []).map(s => `<span class="badge">${esc(s)}</span>`).join('') || '—';
+      }
+
+      function render() {
+        const q = document.getElementById('search').value.trim().toLowerCase();
+        const cf = document.getElementById('classFilter');
+        if (!cf.options.length) {
+          cf.innerHTML = '<option value="">All classes</option>' + CLASSES.map(c => `<option>${c}</option>`).join('');
+        }
+        const wrap = document.getElementById('tableWrap');
+        let rows;
+
+        if (tab === 'tutors') {
+          rows = tutors.filter(t => t.name.toLowerCase().includes(q));
+          wrap.innerHTML = rows.length ? `
+            <table class="tbl">
+              <thead><tr><th>Name</th><th>Bank</th><th>Account No.</th><th>Subjects</th><th>Actions</th></tr></thead>
+              <tbody>${rows.map(t => `
+                <tr>
+                  <td>${esc(t.name)}</td>
+                  <td>${esc(t.bank)}</td>
+                  <td>${esc(t.accountNumber)}</td>
+                  <td>${badges(t.subjects)}</td>
+                  <td class="actions">
+                    <button class="small" data-act="edit" data-id="${t._id}">Edit</button>
+                    <button class="small danger" data-act="del" data-id="${t._id}">Delete</button>
+                  </td>
+                </tr>`).join('')}
+              </tbody>
+            </table>` : '<p class="muted">No tutors found.</p>';
+        } else {
+          const cls = cf.value;
+          rows = students.filter(s => s.name.toLowerCase().includes(q) && (!cls || s.classLevel === cls));
+          wrap.innerHTML = rows.length ? `
+            <table class="tbl">
+              <thead><tr><th>Name</th><th>Class</th><th>Enrolled Subjects</th><th>Actions</th></tr></thead>
+              <tbody>${rows.map(s => `
+                <tr>
+                  <td>${esc(s.name)}</td>
+                  <td>${esc(s.classLevel)}</td>
+                  <td>${badges(s.enrolledSubjects)}</td>
+                  <td class="actions">
+                    <button class="small" data-act="edit" data-id="${s._id}">Edit</button>
+                    <button class="small danger" data-act="del" data-id="${s._id}">Delete</button>
+                  </td>
+                </tr>`).join('')}
+              </tbody>
+            </table>` : '<p class="muted">No students found.</p>';
+        }
+        document.getElementById('count').textContent = `${rows.length} of ${(tab === 'tutors' ? tutors : students).length}`;
+      }
+
+      // One click handler for all row buttons (looks up by id, safe with filtering)
+      document.getElementById('tableWrap').addEventListener('click', (e) => {
+        const btn = e.target.closest('button[data-act]');
+        if (!btn) return;
+        const id = btn.dataset.id;
+        if (btn.dataset.act === 'edit') openEdit(id);
+        if (btn.dataset.act === 'del') doDelete(id);
+      });
+
+      // ── Edit ──
+      function subjectChecks(selected) {
+        // Union keeps any subject already on the record, so saving never silently drops it
+        const all = [...new Set([...SUBJECTS, ...(selected || [])])];
+        return `<div class="subj-grid">${all.map(s =>
+          `<label><input type="checkbox" name="subj" value="${esc(s)}" ${(selected || []).includes(s) ? 'checked' : ''}/> ${esc(s)}</label>`
+        ).join('')}</div>`;
+      }
+
+      function openEdit(id) {
+        const type = tab === 'tutors' ? 'tutor' : 'student';
+        const rec = (tab === 'tutors' ? tutors : students).find(r => r._id === id);
+        if (!rec) return;
+        editing = { type, id };
+        document.getElementById('modalMsg').textContent = '';
+        document.getElementById('modalTitle').textContent = type === 'tutor' ? 'Edit Tutor' : 'Edit Student';
+
+        let html = `<label>Full Name<input id="fName" value="${esc(rec.name)}" /></label>`;
+        if (type === 'tutor') {
+          html += `<label>Bank<input id="fBank" value="${esc(rec.bank)}" /></label>
+                   <label>Account Number<input id="fAcct" value="${esc(rec.accountNumber)}" /></label>
+                   <label>Subjects taught</label>${subjectChecks(rec.subjects)}`;
+        } else {
+          const opts = [...new Set([...CLASSES, rec.classLevel])]
+            .map(c => `<option ${c === rec.classLevel ? 'selected' : ''}>${esc(c)}</option>`).join('');
+          html += `<label>Class Level<select id="fClass">${opts}</select></label>
+                   <label>Enrolled subjects</label>${subjectChecks(rec.enrolledSubjects)}`;
+        }
+        document.getElementById('modalBody').innerHTML = html;
+        document.getElementById('modal').classList.remove('hidden');
+      }
+
+      function closeModal() {
+        document.getElementById('modal').classList.add('hidden');
+        editing = null;
+      }
+
+      document.getElementById('modal').addEventListener('click', (e) => {
+        if (e.target.id === 'modal') closeModal();
+      });
+
+      async function saveEdit() {
+        if (!editing) return;
+        const mm = document.getElementById('modalMsg');
+        const name = document.getElementById('fName').value.trim();
+        const subjects = [...document.querySelectorAll('input[name="subj"]:checked')].map(i => i.value);
+        let url, body;
+
+        if (editing.type === 'tutor') {
+          const bank = document.getElementById('fBank').value.trim();
+          const accountNumber = document.getElementById('fAcct').value.trim();
+          if (!name || !bank || !accountNumber || !subjects.length) {
+            mm.textContent = 'Fill in all fields and select at least one subject.'; mm.style.color = '#ff6b6b'; return;
+          }
+          url = api(`/tutors/${editing.id}`);
+          body = { name, bank, accountNumber, subjects };
+        } else {
+          const classLevel = document.getElementById('fClass').value;
+          if (!name || !classLevel) {
+            mm.textContent = 'Name and class level are required.'; mm.style.color = '#ff6b6b'; return;
+          }
+          url = api(`/students/${editing.id}`);
+          body = { name, classLevel, enrolledSubjects: subjects };
+        }
+
+        const res = await fetch(url, { method: 'PUT', headers: adminHeaders({ 'Content-Type': 'application/json' }), body: JSON.stringify(body) });
+        if (res.status === 401) return authFail();
+        const out = await res.json().catch(() => ({}));
+        if (!res.ok) { mm.textContent = out.message || 'Update failed'; mm.style.color = '#ff6b6b'; return; }
+        closeModal();
+        say(`"${name}" updated successfully.`);
+        loadAll();
+      }
+
+      // ── Delete ──
+      async function doDelete(id, force = false) {
+        const type = tab === 'tutors' ? 'tutors' : 'students';
+        const rec = (tab === 'tutors' ? tutors : students).find(r => r._id === id);
+        if (!rec) return;
+        if (!force && !confirm(`Delete "${rec.name}"? This cannot be undone.`)) return;
+
+        const res = await fetch(api(`/${type}/${id}${force ? '?force=true' : ''}`), { method: 'DELETE', headers: adminHeaders() });
+        if (res.status === 401) return authFail();
+        const out = await res.json().catch(() => ({}));
+
+        if (res.status === 409 && out.hasRecords) {
+          const ok = confirm(`${out.message}\n\nDelete anyway? Their class records will remain but show no name.`);
+          if (ok) return doDelete(id, true);
+          return;
+        }
+        if (!res.ok) { say(out.message || 'Delete failed', true); return; }
+        say(out.message || 'Deleted.');
+        loadAll();
+      }
+
+      loadAll();
+    </script>
+  </body>
+</html>
