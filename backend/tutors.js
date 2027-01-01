@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { Tutor } from './models.js';
+import { Tutor, ClassRecord } from './models.js';
 import { requireAdmin } from './auth.js';
 
 const router = Router();
@@ -30,10 +30,30 @@ router.get('/', async (_req, res) => {
 });
 
 // ── Delete tutor ──
+// router.delete('/:id', requireAdmin, async (req, res) => {
+//   try {
+//     const tutor = await Tutor.findById(req.params.id);
+//     if (!tutor) return res.status(404).json({ message: 'Tutor not found' });
+//     await tutor.deleteOne();
+//     res.json({ message: `Tutor "${tutor.name}" deleted successfully` });
+//   } catch (err) {
+//     res.status(500).json({ message: err.message });
+//   }
+// });
 router.delete('/:id', requireAdmin, async (req, res) => {
   try {
     const tutor = await Tutor.findById(req.params.id);
     if (!tutor) return res.status(404).json({ message: 'Tutor not found' });
+
+    const recordCount = await ClassRecord.countDocuments({ tutorId: tutor._id });
+    if (recordCount > 0 && req.query.force !== 'true') {
+      return res.status(409).json({
+        hasRecords: true,
+        recordCount,
+        message: `"${tutor.name}" has ${recordCount} class record(s).`
+      });
+    }
+
     await tutor.deleteOne();
     res.json({ message: `Tutor "${tutor.name}" deleted successfully` });
   } catch (err) {
